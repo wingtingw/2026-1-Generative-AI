@@ -21,7 +21,7 @@
 | 項目 | 規則 |
 |---|---|
 | 技術 | 純 HTML + CSS + 原生 JavaScript（ES2020）。**不使用** 框架、打包工具、npm 套件。 |
-| 部署 | GitHub Pages（repo `wingtingw/2026-1-generative-ai` 的 `main` 分支根目錄）。本專案位於 `final/`，網址 https://wingtingw.github.io/2026-1-generative-ai/final/，不需要 build。 |
+| 部署 | GitHub Pages（repo `wingtingw/2026-1-Generative-AI` 的 `main` 分支根目錄）。本專案位於 `final/`，網址 https://wingtingw.github.io/2026-1-Generative-AI/final/，不需要 build。 |
 | 外部資源 | 只允許 Google Fonts（Noto Sans TC、JetBrains Mono）。不得載入任何外部 JS / CDN。 |
 | 本機預覽 | 在 `final/` 裡執行 `python3 -m http.server 8000`，打開 <http://localhost:8000> |
 | 語言 | 內容一律用 **繁體中文（台灣用語）**；CUDA 術語保留英文並用 `code` 標示，第一次出現時附中文解釋。 |

@@ -4,7 +4,7 @@
 
 一個用「動手調參數」的方式學 CUDA 的靜態網站。每個 Lab 只講一個概念，配一個互動區、對應的 kernel 程式碼和自我檢查題。
 
-🌐 網站：https://wingtingw.github.io/2026-1-generative-ai/final/
+🌐 網站：https://wingtingw.github.io/2026-1-Generative-AI/final/
 
 | Lab | 主題 |
 |---|---|

@@ -7,7 +7,7 @@ window.SITE = {
   title: "CUDA Playbook",
   subtitle: "CUDA 互動學習手冊",
   author: "吳盈庭",
-  repo: "https://github.com/wingtingw/2026-1-generative-ai/tree/main/final"
+  repo: "https://github.com/wingtingw/2026-1-Generative-AI/tree/main/final"
 };
 
 window.LABS = [
