@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lab 04 · CUDA Playbook</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="../../assets/css/style.css">
+</head>
+<body data-page="lab" data-lab="04-shared-memory-tiling" data-root="../../">
+  <main class="wrap">
+    <div id="lab-head"></div>
+
+    <section class="block" id="goal">
+      <h2 data-label="1">目標</h2>
+      <p class="goal">看懂矩陣乘法如何用 shared memory 把資料「搬一次、用 TILE 次」，以及 TILE 大小怎麼決定 global memory 讀取量。</p>
+    </section>
+
+    <section class="block" id="concept">
+      <h2 data-label="2">概念</h2>
+      <p>最直覺的 GEMM（矩陣乘法 <code>C = A × B</code>）寫法是一個 thread 算一格 <code>C[row][col]</code>：從 global memory 讀 A 的一整列和 B 的一整欄，共 2N 次讀取。
+         問題是 <code>A[row][k]</code> 會被同一列的 N 個 thread 各讀一次，同一份資料從很慢的 global memory 重複搬了 N 次，整個 kernel 總共讀 2·N³ 次。</p>
+      <p><code>tiling</code>（分塊）的做法是讓一個 block 的 TILE × TILE 個 thread 合作算 C 的一小塊，並把 k 方向切成 N / TILE 個 <code>phase</code>（階段）。
+         每個 phase，每個 thread 只從 global 搬 1 個 A、1 個 B 到 <code>__shared__</code> 陣列 <code>As</code>、<code>Bs</code>（<code>shared memory</code>：在晶片上、同一個 block 共用、延遲比 global 低很多），
+         用 <code>__syncthreads()</code>（block 內所有 thread 的同步點）等大家搬完，再各自從 shared memory 讀 TILE 個數做乘加。</p>
+      <div class="formula">C[row][col] = Σ<sub>p</sub> Σ<sub>k</sub> <span class="vx">As</span>[ty][k] × <span class="vy">Bs</span>[k][tx]　　（p = 0 ～ N/TILE − 1，k = 0 ～ TILE − 1）</div>
+      <p>每個搬進 shared memory 的數都會被 TILE 個 thread 重用，所以 global 讀取量直接變成原本的 1 / TILE。
+         代價是每個 block 要 2 · TILE² · 4 bytes 的 shared memory，而且一個 block 最多 1024 個 thread，所以「一個 thread 算一格」的寫法 TILE 最大是 32。</p>
+      <div class="formula">global 讀取次數 = 2 · N³ ÷ TILE　　（naive：2 · N³）　　shared memory / block = 2 · TILE² · sizeof(float)</div>
+    </section>
+
+    <section class="block" id="playground">
+      <h2 data-label="3">互動區</h2>
+      <div class="playground">
+        <div class="controls" id="controls"></div>
+        <div id="viz"></div>
+        <div class="readout" id="readout">把滑鼠移到 A、B、C 或 shared memory 的格子上看詳細資訊；點 C 的格子可以換 block</div>
+        <div class="stats" id="stats"></div>
+      </div>
+      <p class="callout tip">這裡是簡化模型：只數「從 global memory 讀了幾個元素」，假設 N 是 TILE 的倍數，不考慮 L1 / L2 cache（實際上 naive 版本會有部分 cache 命中，差距不會剛好是 TILE 倍）、shared memory 的 bank conflict，以及 Lab 02 講的 coalescing。為了畫得下，N 只開放 8 和 16。</p>
+    </section>
+
+    <section class="block" id="code">
+      <h2 data-label="4">Kernel 程式碼</h2>
+<pre class="code"><span class="k">#define</span> TILE <span class="n">4</span>
+
+<span class="k">__global__</span> <span class="k">void</span> matmulTiled(<span class="k">const float</span>* A, <span class="k">const float</span>* B, <span class="k">float</span>* C, <span class="k">int</span> N) {
+    <span class="k">__shared__ float</span> As[TILE][TILE];
+    <span class="k">__shared__ float</span> Bs[TILE][TILE];
+
+    <span class="k">int</span> ty = threadIdx.y, tx = threadIdx.x;
+    <span class="k">int</span> row = blockIdx.y * TILE + ty;      <span class="c">// blockIdx.y = 互動區的 by</span>
+    <span class="k">int</span> col = blockIdx.x * TILE + tx;      <span class="c">// blockIdx.x = 互動區的 bx</span>
+    <span class="k">float</span> sum = <span class="n">0.0f</span>;
+
+    <span class="k">for</span> (<span class="k">int</span> p = <span class="n">0</span>; p &lt; N / TILE; ++p) {            <span class="c">// 每個 phase 處理一對 tile</span>
+        As[ty][tx] = A[row * N + (p * TILE + tx)];     <span class="c">// 每個 thread 搬 1 個 A</span>
+        Bs[ty][tx] = B[(p * TILE + ty) * N + col];     <span class="c">// 和 1 個 B</span>
+        <span class="k">__syncthreads</span>();                               <span class="c">// 等整塊 tile 都搬完</span>
+
+        <span class="k">for</span> (<span class="k">int</span> k = <span class="n">0</span>; k &lt; TILE; ++k)
+            sum += As[ty][k] * Bs[k][tx];              <span class="c">// 從 shared memory 讀，每個數被重用 TILE 次</span>
+        <span class="k">__syncthreads</span>();                               <span class="c">// 等大家都算完，下一輪才能覆寫 As、Bs</span>
+    }
+    C[row * N + col] = sum;
+}
+
+<span class="c">// host 端（假設 N 是 TILE 的倍數）：</span>
+<span class="c">// dim3 block(TILE, TILE);</span>
+<span class="c">// dim3 grid(N / TILE, N / TILE);</span>
+<span class="c">// matmulTiled&lt;&lt;&lt;grid, block&gt;&gt;&gt;(dA, dB, dC, N);</span></pre>
+    </section>
+
+    <section class="block" id="pitfalls">
+      <h2 data-label="5">常見誤區</h2>
+      <ul class="pitfalls">
+        <li><strong>「第二個 __syncthreads() 可以省掉」：</strong>跑得快的 thread 會先進下一個 phase 覆寫 <code>As</code>、<code>Bs</code>，其他 thread 還在用舊資料，結果就錯了，而且是時好時壞、很難抓的錯。兩個同步點都不能少。</li>
+        <li><strong>「TILE 越大越好」：</strong>一個 block 最多 1024 個 thread，TILE 最大 32；TILE 變大也會吃更多 shared memory，可能讓一個 SM 上同時跑的 block 變少（occupancy 下降）。常見的選擇是 16 或 32，要實測。</li>
+        <li><strong>「shared memory 會自動幫我 cache」：</strong>它是程式設計師自己管理的空間，要自己寫搬運、自己同步。沒有寫 <code>As[ty][tx] = …</code>，它就什麼都不會做。</li>
+        <li><strong>N 不是 TILE 的倍數也直接套用：</strong>最後一塊 tile 會讀到陣列外面。實務上要在搬運時加邊界檢查，超出範圍的位置填 0。</li>
+      </ul>
+    </section>
+
+    <section class="block" id="check">
+      <h2 data-label="6">自我檢查</h2>
+      <details class="quiz">
+        <summary>N = 16、TILE = 4，一個 block 要跑幾個 phase？整個 block 從 global 讀了幾個元素？naive 呢？（請用互動區驗證）</summary>
+        <div class="answer">16 / 4 = 4 個 phase。每個 phase 搬 16 個 A + 16 個 B = 32 個，共 128 個。naive 是 16 個 thread × (16 + 16) = 512 個，剛好是 4 倍，也就是讀取量變成 25%。</div>
+      </details>
+      <details class="quiz">
+        <summary>把 TILE 調成 1，讀取量變多少？為什麼這樣等於沒做 tiling？</summary>
+        <div class="answer">100%。1 × 1 的 tile 裡只有 1 個 thread，搬進 shared memory 的數只有它自己用，重用次數是 1，完全沒省到。還多了同步和 shared memory 的開銷，實際上會比 naive 慢。</div>
+      </details>
+      <details class="quiz">
+        <summary>在互動區把滑鼠移到 As 的任一格，C 會亮起幾格？這個數字代表什麼？</summary>
+        <div class="answer">會亮起 TILE 格，也就是 tile 裡同一列的 TILE 個 thread。這個 A 元素只從 global 搬了 1 次，卻被這 TILE 個 thread 各用 1 次，這就是讀取量變成 1 / TILE 的來源。</div>
+      </details>
+      <details class="quiz">
+        <summary>TILE = 32 時每個 block 用多少 shared memory？可以把 TILE 設成 64 嗎？</summary>
+        <div class="answer">2 × 32² × 4 = 8192 bytes（8 KB）。TILE = 64 需要 64 × 64 = 4096 個 thread，超過一個 block 最多 1024 個 thread 的上限，所以「一個 thread 算一格」的寫法不行；要改成一個 thread 算多格（register tiling）。</div>
+      </details>
+    </section>
+
+    <section class="block" id="refs">
+      <h2 data-label="7">參考資料</h2>
+      <ul>
+        <li><a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/">CUDA C++ Programming Guide</a> — Programming Interface：Shared Memory（矩陣乘法範例）</li>
+        <li><a href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/">CUDA C++ Best Practices Guide</a> — Memory Optimizations：Shared Memory in Matrix Multiplication (C=AB)</li>
+        <li>David Kirk &amp; Wen-mei Hwu，<em>Programming Massively Parallel Processors</em> — 記憶體架構與資料區域性（tiled matrix multiplication）章節</li>
+      </ul>
+    </section>
+  </main>
+
+  <script src="../../data/labs.js"></script>
+  <script src="../../assets/js/site.js"></script>
+  <script src="lab.js"></script>
+</body>
+</html>
